@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Watchroom",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "description": "Watch together with synced video controls, optional tab streaming, voice and text chat for up to eight people.",
+  "action": {
+    "default_title": "Open Watchroom or select this tab",
+    "default_icon": { "16": "16.png", "32": "32.png", "48": "48.png", "128": "128.png" }
+  },
+  "icons": { "16": "16.png", "32": "32.png", "48": "48.png", "128": "128.png" },
+  "background": { "service_worker": "launch.js" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"]
+}
