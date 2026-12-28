@@ -12,21 +12,44 @@ function notify(text) {
 chrome.storage.local.get("name").then(data => {
   if (!$("name").value) $("name").value = data.name || "";
 });
+function joining(stage,seconds) {
+  $("status").textContent = stage + " · " + seconds + "s / 20s";
+  $("cancel").hidden = false;
+}
+
+$("cancel").onclick = () => session?.end("Connection cancelled. You can retry.");
+
 $("entry").onsubmit = e => {
   e.preventDefault();
   if (session) return;
   const name = $("name").value.trim();
-  const join = e.submitter === $("join") || (e.submitter !== $("create") && $("code").value);
+  const join = e.submitter === $("join") || (e.submitter !== $("create") && !!$("code").value.trim());
   const code = join ? $("code").value.toUpperCase().replace(/[\s-]/g,"") : "";
   if (!name) return $("name").focus();
-  if (join && !/^[A-Z2-9]{12}$/.test(code)) {
+  if (join && (code.length !== 12 || [...code].some(c => !alphabet.includes(c)))) {
     $("status").textContent = "Enter the 12-character code from your host.";
     return;
   }
   $("status").textContent = join ? "Joining room…" : "Creating room…";
   $("create").disabled = $("join").disabled = true;
   chrome.storage.local.set({name});
-  session = new Room(name,code);
+  try {
+    joining(join ? "Finding room" : "Creating room",0);
+    session = new Room(name,code);
+    if (!join) session.sharing = previewTab;
+    session.autoOpen = $("autoOpen").checked;
+    session.start();
+  } catch {
+    const reason = "Couldn’t start. Reload the extension and try again.";
+    if (session) session.end(reason);
+    else exitRoom(reason);
+  }
+};
+$("name").onkeydown = e => {
+  if (e.key === "Enter" && $("code").value.trim()) {
+    e.preventDefault();
+    $("join").click();
+  }
 };
 $("code").onkeydown = e => {
   if (e.key === "Enter") {
@@ -38,23 +61,29 @@ $("leave").onclick = () => session?.end();
 window.addEventListener("pagehide", () => session?.end());
 
 function enterRoom() {
+  $("cancel").hidden = true;
   $("lobby").hidden = true;
   $("room").hidden = $("leave").hidden = false;
   $("key").textContent = session.code.match(/.{4}/g).join("-");
   $("log").replaceChildren();
   $("code").value = "";
+  $("join").textContent = "Join";
   eventLine(session.host ? "Room created · Copy the code to invite friends" : "You joined the room");
+  if (!session.host && !session.directReady) eventLine("Connected via encrypted relay");
   drawWatch();
 }
 
 function exitRoom(reason) {
+  $("cancel").hidden = true;
   unlink();
   session = null;
+  previewPage();
   $("room").hidden = $("leave").hidden = $("listen").hidden = $("notice").hidden = true;
   $("lobby").hidden = $("create").disabled = $("join").disabled = false;
   $("log").replaceChildren();
   $("message").value = "";
   $("status").textContent = reason;
+  $("join").textContent = reason && $("code").value ? "Retry" : "Join";
 }
 
 $("invite").onclick = async () => {
@@ -114,7 +143,8 @@ function drawWatch() {
   const ready = linked?.documentId && source?.state;
   $("sync").hidden = !(host && (idle || sync && (!linked || linked.tab !== selected)));
   $("stream").hidden = !host || live || !!linked?.documentId;
-  $("follow").hidden = $("attach").hidden = host || !sync || !!linked;
+  $("follow").hidden = $("attach").hidden = host || !sync || !!linked || !!session.opening;
+  $("enable").hidden = host || !sync || !linked?.failed;
   $("detach").hidden = host || !linked;
   $("stop").hidden = !host || idle;
   $("toggle").hidden = !ready;
@@ -125,10 +155,12 @@ function drawWatch() {
   $("source").textContent = sync ? safeLink(source.link).host : live ? "Live tab stream" :
     host ? "Choose how to watch" : "Waiting for the host";
   $("details").textContent = idle ? (host ? "Sync shares the selected page’s full URL. Streaming shares the tab you choose." :
-    "The host can share a video link or stream a tab.") :
+    "You’re in. The host needs to select a video and share it.") :
     live ? (host ? "You’re sharing a tab. Control playback on the original page." :
       $("viewer").srcObject ? "The host controls playback." : "Connecting to the host’s tab…") :
-    linked?.failed ? "Click Watchroom on the video page to enable access." :
+    session.opening ? "Opening the host’s page…" :
+    linked?.failed ? "Click Enable sync for this site or click Watchroom in the opened video tab." :
+    linked?.blocked ? "Click Play in the video tab once to allow playback." :
     linked?.documentId ? "Synced · Everyone can play, pause or seek." :
     linked ? "Waiting for a player. Start the video on the page." :
     host ? "Choose a video page with the toolbar icon to resume sync." :

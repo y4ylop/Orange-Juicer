@@ -1,11 +1,12 @@
 const page = chrome.runtime.getURL("room.html");
 
 async function openRoom(tab) {
-  const [existing] = await chrome.tabs.query({url: page + "*"});
+  const rooms = await chrome.runtime.getContexts({contextTypes:["TAB"]});
+  const existing = rooms.find(ctx => ctx.documentUrl?.startsWith(page));
   if (existing) {
     await chrome.runtime.sendMessage({select: tab.id}).catch(() => {});
     await chrome.windows.update(existing.windowId, {focused: true});
-    await chrome.tabs.update(existing.id, {active: true});
+    await chrome.tabs.update(existing.tabId, {active: true});
     return;
   }
   await chrome.windows.create({

@@ -6,6 +6,8 @@
 <title>Watchroom</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="peerjs.min.js"></script>
+<script defer src="paho.min.js"></script>
+<script defer src="relay.js"></script>
 <script defer src="network.js"></script>
 <script defer src="room.js"></script>
 <script defer src="watch.js"></script>
@@ -29,11 +31,14 @@
   <form id="entry">
     <label for="name">Your name</label>
     <input id="name" placeholder="Display name" required maxlength="24" autocomplete="nickname">
-    <button class="primary" id="create">Create room <svg><use href="#arrow"/></svg></button>
+    <button class="primary" id="create"><span id="createLabel">Create room</span> <svg><use href="#arrow"/></svg></button>
+    <p id="preview" hidden></p>
     <div class="divider">or join a room</div>
     <div class="line"><input aria-label="Room code" id="code" placeholder="Room code" maxlength="32" autocomplete="off" spellcheck="false"><button id="join">Join</button></div>
   </form>
+  <label id="joinInfo"><input type="checkbox" checked id="autoOpen"> Open the host’s public video link when I join</label>
   <p id="status" role="status"></p>
+  <button id="cancel" hidden>Cancel</button>
 </main>
 <main id="room" hidden>
   <section class="invite line">
@@ -49,6 +54,7 @@
       <button id="sync" class="primary">Share link &amp; sync</button>
       <button id="stream">Stream tab</button>
       <button id="follow" class="primary">Open &amp; sync</button>
+      <button id="enable" class="primary" hidden>Enable sync</button>
       <button id="attach">Sync this tab</button>
       <button id="toggle" class="primary"><svg><use href="#play"/></svg><span>Play</span></button>
       <button id="detach">Unlink</button>

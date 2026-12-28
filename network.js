@@ -25,15 +25,35 @@ class Room {
     this.connections = new Map();
     this.members = [];
     this.calls = new Set();
-    this.peer = new Peer(this.id);
-    this.deadline = setTimeout(() => this.end("Connection timed out. Check your code and network."), 25000);
+    this.started = Date.now();
+    this.deadline = setInterval(() => {
+      const seconds = Math.floor((Date.now()-this.started)/1000);
+      if (seconds >= 20) {
+        this.end(this.host ? "No connection. Check your network and retry." :
+          "No response. Check the code, keep the host window open and update both extensions.");
+      } else {
+        joining(this.host ? "Creating room" : this.relay ? "Trying a relay" :
+          this.direct ? "Connecting to host" : "Finding room",seconds);
+      }
+    },1000);
+  }
+
+  start() {
+    if (this.host) this.backup();
+    else this.fallback = setTimeout(() => this.backup(),3500);
+    try {
+      this.peer = new Peer(this.id);
+    } catch {
+      this.backup();
+      return;
+    }
     this.peer.on("open", () => {
-      if (this.ready) return;
-      if (this.host) this.admit(this.id, this.name);
+      if (this.closed || this.ready || this.direct) return;
+      if (this.host) this.openHost();
       else this.connect();
     });
     this.peer.on("connection", c => {
-      if (this.host) this.accept(c);
+      if (this.host && this.ready && !this.closed) this.accept(c);
       else c.on("open", () => c.close());
     });
     this.peer.on("call", c => this.receiveCall(c));
@@ -42,30 +62,66 @@ class Room {
     });
     this.peer.on("error", err => {
       if (this.closed) return;
-      if (!this.ready) {
-        this.end(err.type === "peer-unavailable" ? "Room unavailable. Check the code and that the host is online." :
-          "Couldn’t connect to PeerJS. Try again.");
-      } else if (this.peer.destroyed) this.end("Connection lost.");
-      else notify("Connection interrupted. Check your network.");
+      if (err.type === "unavailable-id" && this.host) return this.end("Code in use. Create a new room.");
+      if (!this.ready) this.backup();
+      else if (this.peer.destroyed) notify("Direct media is offline. Check your network.");
     });
+  }
+
+  backup() {
+    if (this.closed || this.relay || (!this.host && this.ready)) return;
+    this.relay = new RoomRelay(this);
+    if (!this.host) joining("Trying a relay",Math.floor((Date.now()-this.started)/1000));
+  }
+
+  relayReady() {
+    if (!this.closed && this.host && !this.ready) this.openHost();
+  }
+
+  openHost() {
+    if (this.closed || this.ready) return;
+    this.admit(this.id,this.name);
+    if (this.sharing) sharePage(this,this.sharing);
   }
 
   retry() {
     clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
-      if (this.closed || !this.peer.disconnected) return;
-      this.peer.reconnect();
+      if (this.closed || this.peer.destroyed || !this.peer.disconnected) return;
+      try { this.peer.reconnect(); } catch { return; }
       this.retry();
     }, 4000);
   }
 
   connect() {
-    const c = this.peer.connect(this.owner, {reliable:true, serialization:"json"});
-    this.connections.set(this.owner, c);
-    c.on("open", () => c.send({type:"hello", name:this.name}));
-    c.on("data", msg => this.receive(msg));
-    c.on("close", () => this.end("The host left or disconnected."));
-    c.on("error", () => this.end("Lost connection to the host."));
+    let c;
+    try {
+      c = this.peer.connect(this.owner, {reliable:true, serialization:"json"});
+    } catch {
+      return this.backup();
+    }
+    if (!c) return this.backup();
+    this.direct = c;
+    this.connections.set(this.owner,c);
+    c.on("open", () => {
+      if (!this.closed && !this.ready) c.send({type:"hello",name:this.name});
+      else c.close();
+    });
+    c.on("data", msg => {
+      if (this.connections.get(this.owner) !== c || this.closed) return;
+      if (msg?.type === "roster") {
+        this.directReady = true;
+        this.relay?.close();
+      }
+      this.receive(msg);
+    });
+    const lost = () => {
+      if (this.closed || this.connections.get(this.owner) !== c) return;
+      if (this.ready) this.end("The host left or disconnected.");
+      else this.backup();
+    };
+    c.on("close",lost);
+    c.on("error",lost);
   }
 
   accept(c) {
@@ -117,7 +173,6 @@ class Room {
     else this.connections.get(this.owner)?.send(msg);
   }
 
-  
   publish(id, msg) {
     const member = this.members.find(m => m.id === id);
     if (!member || !msg) return;
@@ -149,7 +204,8 @@ class Room {
       this.members = msg.people.slice(0,8).filter(m => typeof m?.id === "string" && typeof m.name === "string")
         .map(m => ({id:m.id, name:m.name.slice(0,24), voice:!!m.voice}));
       if (!this.ready) {
-        clearTimeout(this.deadline);
+        clearInterval(this.deadline);
+        clearTimeout(this.fallback);
         this.ready = true;
         enterRoom();
       }
@@ -172,6 +228,7 @@ class Room {
     if (!this.ready) return;
     if (msg.type === "source" && ["sync","live","idle"].includes(msg.mode)) {
       if (msg.mode === "sync" && !safeLink(msg.link)) return;
+      if (!this.host && msg.token === this.source?.token) return;
       this.source = msg;
       sourceChanged();
     }
@@ -192,13 +249,14 @@ class Room {
   }
 
   dial(id, kind, stream) {
+    if (!this.peer?.open) return notify("Voice and streaming require a direct media connection.");
     const call = this.peer.call(id, stream, {metadata:{kind}});
     if (call) this.trackCall(call,kind,false);
   }
 
   receiveCall(call) {
     const kind = call.metadata?.kind;
-    
+
     const answer = () => {
       const known = this.members.some(m => m.id === call.peer);
       if (this.closed || !known || (kind !== "voice" && !(kind === "tab" && call.peer === this.owner))) {
@@ -280,13 +338,14 @@ class Room {
   end(reason = "") {
     if (this.closed) return;
     this.closed = true;
-    clearTimeout(this.deadline);
+    clearInterval(this.deadline);
+    clearTimeout(this.fallback);
     clearTimeout(this.retryTimer);
     if (this.host) for (const c of this.connections.values()) if (c.open) c.send({type:"end"});
     this.stopLocal("voice");
     this.stopLocal("tab");
     this.dropCalls();
-    this.peer.destroy();
-    exitRoom(reason);
+    this.relay?.close();
+    try { this.peer?.destroy(); } finally { exitRoom(reason); }
   }
 }
