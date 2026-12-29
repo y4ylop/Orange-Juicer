@@ -8,6 +8,7 @@
 <script defer src="peerjs.min.js"></script>
 <script defer src="paho.min.js"></script>
 <script defer src="relay.js"></script>
+<script defer src="voice.js"></script>
 <script defer src="network.js"></script>
 <script defer src="room.js"></script>
 <script defer src="watch.js"></script>
@@ -46,6 +47,10 @@
     <button id="invite"><svg><use href="#copy"/></svg> Copy</button>
   </section>
   <div class="line"><label id="count"></label><button class="small" id="voice"><svg><use href="#mute"/></svg><span>Mic off</span></button></div>
+  <div id="micLevel" hidden>
+    <span id="micStatus">Your mic</span>
+    <div class="levelTrack"><div id="meter"></div></div>
+  </div>
   <div id="people"></div>
   <section id="watch">
     <div class="line"><svg><use href="#screen"/></svg><b id="source">Choose how to watch</b><button class="small" id="stop" hidden>Stop</button></div>

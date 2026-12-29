@@ -64,16 +64,19 @@ class RoomRelay {
 
   send(to, body) {
     if (!this.online) return;
+    const deadline = body.type === "audio" ? performance.now()+250 : Infinity;
     const topic = this.prefix + to;
     const packet = encoder.encode(JSON.stringify({id:this.room.id, seq:++this.sequence, body}));
     this.outgoing = this.outgoing.then(async () => {
+      if (performance.now() > deadline) return;
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const params = {name:"AES-GCM",iv,additionalData:encoder.encode(topic)};
       const data = await crypto.subtle.encrypt(params,this.key,packet);
       const bytes = new Uint8Array(12+data.byteLength);
       bytes.set(iv);
       bytes.set(new Uint8Array(data),12);
-      if (this.client.isConnected()) this.client.send(topic,bytes,0,false);
+      const qos = body.type === "voice" || body.type === "roster" ? 1 : 0;
+      if (this.client.isConnected() && performance.now() <= deadline) this.client.send(topic,bytes,qos,false);
     }).catch(() => {});
   }
 
@@ -97,8 +100,14 @@ class RoomRelay {
       if (seq <= link.seq) return;
       link.seq = seq;
       link.last = Date.now();
-      if (body.type === "ping") link.send({type:"pong"});
-      else if (body.type === "bye") link.close();
+      if (body.type === "ping") {
+        const member = room.members.find(m => m.id === id);
+        if (member && typeof body.voice === "boolean" && member.voice !== body.voice) {
+          link.data({type:"voice",active:body.voice});
+        } else if (body.revision !== room.revision) {
+          link.send({type:"roster",people:room.members,revision:room.revision});
+        } else link.send({type:"pong"});
+      } else if (body.type === "bye") link.close();
       else if (body.type === "hello" && room.connections.get(id) === link) {
         room.roster();
         if (room.source) link.send(room.source);
@@ -142,7 +151,7 @@ class RoomRelay {
       this.send("host",{type:"hello",name:room.name});
     } else if (!room.directReady) {
       if (Date.now()-this.last > 35000) return room.end("Host stopped responding. Try joining again.");
-      this.send("host",{type:"ping"});
+      this.send("host",{type:"ping",voice:!!room.mic,revision:room.revision});
     }
   }
 

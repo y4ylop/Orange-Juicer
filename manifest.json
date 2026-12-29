@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Watchroom",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minimum_chrome_version": "116",
   "description": "Watch together with synced video controls, optional tab streaming, voice and text chat for up to eight people.",
   "action": {

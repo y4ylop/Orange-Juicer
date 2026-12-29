@@ -117,6 +117,7 @@ function avatar(member) {
 function people() {
   $("count").textContent = "Watching · " + session.members.length + " / 8";
   $("people").replaceChildren();
+  session.audio.chips.clear();
   for (const m of session.members) {
     const chip = document.createElement("div");
     chip.className = "person";
@@ -125,12 +126,14 @@ function people() {
     const sound = icon(m.voice ? "mic" : "mute");
     if (m.voice) sound.classList.add("live");
     chip.title = m.name + (m.id === session.owner ? " · Host" : "");
+    session.audio.chips.set(m.id,chip);
     chip.append(avatar(m),name,sound);
     $("people").append(chip);
   }
   const active = !!session.mic;
   $("voice").classList.toggle("live",active);
   $("voice").replaceChildren(icon(active ? "mic":"mute"),active ? "Mic on" : "Mic off");
+  $("voice").setAttribute("aria-pressed",String(active));
   $("voice").title = active ? "Mute microphone" : "Enable microphone";
 }
 
@@ -205,20 +208,21 @@ $("compose").onsubmit = e => {
 
 $("voice").onclick = async () => {
   const room = session;
-  if (room.mic) {
-    room.stopLocal("voice");
-    people();
-    return;
-  }
+  if (!room || room.closed) return;
+  if (room.mic) return room.audio.stop();
   $("voice").disabled = true;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}
-    });
-    room.startLocal("voice",stream);
-    if (room === session) people();
-  } catch {
-    notify("Allow microphone access in Chrome and check your audio device.");
+    await room.audio.start();
+  } catch (err) {
+    if (room.closed) return;
+    room.audio.stop();
+    const reason = {
+      NotAllowedError:"Allow Watchroom to use your microphone in the browser, then try again.",
+      NotFoundError:"No microphone found. Connect a microphone and try again.",
+      NotReadableError:"Microphone busy or disconnected. Check your system’s input settings.",
+      NotSupportedError:"Voice requires Opus support. Update Chrome or Helium."
+    };
+    notify(reason[err.name] || "Couldn’t start your mic. Check your audio input and reload Watchroom.");
   } finally {
     $("voice").disabled = false;
   }
@@ -244,7 +248,21 @@ $("stream").onclick = async () => {
   }
 };
 $("listen").onclick = async () => {
-  const results = await Promise.allSettled([...document.querySelectorAll("audio,video")].filter(p => p.srcObject).map(p => p.play()));
-  $("listen").hidden = results.every(r => r.status === "fulfilled");
+  const room = session;
+  room.audio.resume();
+  if ($("viewer").srcObject) {
+    try {
+      await $("viewer").play();
+      room.videoBlocked = false;
+    } catch {
+      room.videoBlocked = true;
+    }
+  }
+  room.audio.soundPrompt();
 };
-$("viewer").onplaying = drawWatch;
+$("viewer").onplaying = () => {
+  if (!session) return;
+  session.videoBlocked = false;
+  session.audio.soundPrompt();
+  drawWatch();
+};

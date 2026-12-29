@@ -39,6 +39,7 @@ class Room {
   }
 
   start() {
+    this.audio = new VoiceChat(this);
     if (this.host) this.backup();
     else this.fallback = setTimeout(() => this.backup(),3500);
     try {
@@ -160,7 +161,8 @@ class Room {
   }
 
   roster() {
-    this.broadcast({type:"roster", people:this.members});
+    this.revision = (this.revision || 0) + 1;
+    this.broadcast({type:"roster", people:this.members,revision:this.revision});
   }
 
   broadcast(msg) {
@@ -170,12 +172,25 @@ class Room {
 
   send(msg) {
     if (this.host) this.publish(this.id, msg);
-    else this.connections.get(this.owner)?.send(msg);
+    else {
+      const link = this.connections.get(this.owner);
+      if (!link?.open || msg.type === "audio" && link.dataChannel?.bufferedAmount > 32768) return;
+      link.send(msg);
+    }
   }
 
   publish(id, msg) {
     const member = this.members.find(m => m.id === id);
     if (!member || !msg) return;
+    if (msg.type === "audio") {
+      if (!member.voice || !validVoice(msg.frames)) return;
+      const packet = {type:"audio",id,frames:msg.frames};
+      for (const c of this.connections.values()) {
+        if (c.peer !== id && c.open && !(c.dataChannel?.bufferedAmount > 32768)) c.send(packet);
+      }
+      if (id !== this.id) this.audio.hear(id,msg.frames);
+      return;
+    }
     if (msg.type === "voice") {
       member.voice = !!msg.active;
       this.roster();
@@ -200,6 +215,7 @@ class Room {
     if (msg.type === "reject") return this.end("Room full. Up to 8 people can watch together.");
     if (msg.type === "end") return this.end("The host ended the room.");
     if (msg.type === "roster" && Array.isArray(msg.people)) {
+      if (Number.isSafeInteger(msg.revision)) this.revision = msg.revision;
       const previous = this.members;
       this.members = msg.people.slice(0,8).filter(m => typeof m?.id === "string" && typeof m.name === "string")
         .map(m => ({id:m.id, name:m.name.slice(0,24), voice:!!m.voice}));
@@ -216,13 +232,12 @@ class Room {
         }
       }
       for (const m of this.members) {
-        if (!m.voice) this.dropCalls(m.id,"voice",true);
         if (m.id === this.id || previous.some(p => p.id === m.id)) continue;
         eventLine(m.name + " joined");
-        if (this.mic) this.dial(m.id,"voice",this.mic);
         if (this.stream) this.dial(m.id,"tab",this.stream);
       }
       people();
+      this.audio.sync();
       return;
     }
     if (!this.ready) return;
@@ -239,6 +254,10 @@ class Room {
     }
     const member = this.members.find(m => m.id === msg.id);
     if (!member) return;
+    if (msg.type === "audio" && member.voice && !this.host && member.id !== this.id) {
+      this.audio.hear(member.id,msg.frames);
+      return;
+    }
     if (msg.type === "chat" && typeof msg.text === "string") post(member, msg.text.slice(0,1000));
     if (msg.type === "control" && this.source?.mode === "sync" &&
         msg.token === this.source.token && validState(msg.state)) {
@@ -249,7 +268,7 @@ class Room {
   }
 
   dial(id, kind, stream) {
-    if (!this.peer?.open) return notify("Voice and streaming require a direct media connection.");
+    if (!this.peer?.open) return notify("Tab streaming needs a direct media connection.");
     const call = this.peer.call(id, stream, {metadata:{kind}});
     if (call) this.trackCall(call,kind,false);
   }
@@ -259,7 +278,7 @@ class Room {
 
     const answer = () => {
       const known = this.members.some(m => m.id === call.peer);
-      if (this.closed || !known || (kind !== "voice" && !(kind === "tab" && call.peer === this.owner))) {
+      if (this.closed || !known || kind !== "tab" || call.peer !== this.owner) {
         call.close();
         return;
       }
@@ -278,8 +297,9 @@ class Room {
       this.calls.delete(item);
       if (item.player) {
         item.player.srcObject = null;
-        if (kind === "voice") item.player.remove();
-        else item.player.hidden = true;
+        item.player.hidden = true;
+        this.videoBlocked = false;
+        this.audio.soundPrompt();
       }
     };
     call.on("close", cleanup);
@@ -291,11 +311,15 @@ class Room {
     call.on("stream", stream => {
       if (!this.calls.has(item)) return;
       if (!item.player) {
-        item.player = kind === "tab" ? $("viewer") : document.body.appendChild(new Audio());
+        item.player = $("viewer");
         item.player.hidden = false;
       }
       item.player.srcObject = stream;
-      item.player.play().catch(() => $("listen").hidden = false);
+      item.player.play().catch(() => {
+        if (this.closed || !this.calls.has(item)) return;
+        this.videoBlocked = true;
+        this.audio.soundPrompt();
+      });
     });
   }
 
@@ -307,31 +331,21 @@ class Room {
   }
 
   stopLocal(kind) {
-    const stream = kind === "voice" ? this.mic : this.stream;
-    if (!stream) return;
-    if (kind === "voice") this.mic = null;
-    else this.stream = null;
-    stream.getTracks().forEach(track => track.stop());
+    if (!this.stream) return;
+    this.stream.getTracks().forEach(track => track.stop());
+    this.stream = null;
     this.dropCalls(null,kind,false);
-    if (this.closed) return;
-    if (kind === "voice") this.send({type:"voice",active:false});
-    else this.setSource("idle");
+    if (!this.closed) this.setSource("idle");
   }
 
   startLocal(kind, stream) {
-    if (this.closed) {
+    if (this.closed || kind !== "tab" || !this.host) {
       stream.getTracks().forEach(t => t.stop());
       return;
     }
-    if (kind === "voice") {
-      this.mic = stream;
-      this.send({type:"voice",active:true});
-    } else {
-      this.stream = stream;
-      this.setSource("live");
-    }
-    const track = kind === "voice" ? stream.getAudioTracks()[0] : stream.getVideoTracks()[0];
-    track.onended = () => this.stopLocal(kind);
+    this.stream = stream;
+    this.setSource("live");
+    stream.getVideoTracks()[0].onended = () => this.stopLocal(kind);
     for (const m of this.members) if (m.id !== this.id) this.dial(m.id,kind,stream);
   }
 
@@ -342,7 +356,7 @@ class Room {
     clearTimeout(this.fallback);
     clearTimeout(this.retryTimer);
     if (this.host) for (const c of this.connections.values()) if (c.open) c.send({type:"end"});
-    this.stopLocal("voice");
+    this.audio?.close();
     this.stopLocal("tab");
     this.dropCalls();
     this.relay?.close();
